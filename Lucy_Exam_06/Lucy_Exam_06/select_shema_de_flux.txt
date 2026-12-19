@@ -1,0 +1,177 @@
+mini_serv : gestion des clients avec select : shema de flux
+
+
+=====================================================================================
+ 0. LES fd_set EN IMAGE  (exemple : sockfd = 3, deux clients sur les fd 4 et 5)
+=====================================================================================
+
+ fd_set = une rangee de 1024 cases (bits). case n a 1 = "le fd n est dans l'ensemble"
+
+                      fd :  0  1  2  3  4  5  6 ...
+                           +--+--+--+--+--+--+--+
+   afds (all)            : | 0| 0| 0| 1| 1| 1| 0|  <- TA liste : qui je surveille
+                           +--+--+--+--+--+--+--+     (modifiee seulement par toi :
+                                                       FD_SET a l'arrivee, FD_CLR au depart)
+          |
+          |  rfds = wfds = afds;     (copie avant chaque select)
+          v
+   rfds AVANT select     : | 0| 0| 0| 1| 1| 1| 0|  <- question : "qui peut etre LU ?"
+   wfds AVANT select     : | 0| 0| 0| 1| 1| 1| 0|  <- question : "a qui puis-je ECRIRE ?"
+          |
+          |  select(max_fd + 1, &rfds, &wfds, NULL, NULL);
+          |  -> attend, puis EFFACE les cases des fd qui ne sont pas prets
+          v
+   rfds APRES select     : | 0| 0| 0| 0| 1| 0| 0|  <- reponse : le fd 4 a envoye un message
+   wfds APRES select     : | 0| 0| 0| 0| 1| 1| 0|  <- reponse : 4 et 5 peuvent recevoir
+                                                      (sockfd n'est jamais pret en ecriture)
+
+ => rfds / wfds sont des copies JETABLES : select les ecrase, d'ou la copie a chaque tour.
+ => afds n'est jamais donne a select : c'est la seule liste fiable d'un tour a l'autre.
+
+ Correspondance epoll :
+   afds                        ~ l'arbre des fd surveilles dans le noyau (rbr)
+   rfds + wfds apres select    ~ le tableau events[] rempli par epoll_wait
+   FD_ISSET(fd, &rfds)         ~ events[i].events & EPOLLIN
+   FD_ISSET(fd, &wfds)         ~ events[i].events & EPOLLOUT
+
+
+=====================================================================================
+ 1. FLUX DU PROGRAMME
+=====================================================================================
+
++---------------------------------------------+
+| 1. Verification des arguments               |
+|    if (argc < 2)                            | ecrit "Wrong number of arguments\n" sur stderr (fd 2), exit(1)
+|        -> erreur, exit(1)                   |
++---------------------------------------------+
+                         |
+                         v
++---------------------------------------------+
+| 2. Liste de surveillance vide               |
+|    FD_ZERO(&afds);                          | ~ epoll_create1(0) : on demarre une liste vide
++---------------------------------------------+   (mais ici la liste est dans TON programme, pas dans le noyau)
+                         |
+                         v
++---------------------------------------------+
+| 3. Socket serveur                           |
+|    sockfd = socket(AF_INET, SOCK_STREAM, 0);| erreur -> "Fatal error\n", exit(1)
+|    max_fd = sockfd;                         | max_fd : plus grand fd surveille (inutile avec epoll)
+|    FD_SET(sockfd, &afds);                   | ~ epoll_ctl(epfd, EPOLL_CTL_ADD, server_socket, ...)
++---------------------------------------------+
+                         |
+                         v
++---------------------------------------------+
+| 4. bind + listen                            |
+|    addr = 127.0.0.1 : htons(atoi(argv[1]))  | 127.0.0.1 impose par le sujet (pas INADDR_ANY)
+|    bind(sockfd, ...);                       | erreur -> "Fatal error\n"
+|    listen(sockfd, SOMAXCONN);               | erreur -> "Fatal error\n"
++---------------------------------------------+   (pas de setsockopt ni de fcntl : interdits)
+                         |
+                         v
++---------------------------------------------+
+| 5. BOUCLE PRINCIPALE                        |
+|    while (1) {                              |
+|                                             |
+|    +-------------------------------------+  |
+|    | 5.1. Copie des ensembles            |  |
+|    | rfds = wfds = afds;                 |  | pas d'equivalent epoll : select ecrase ce qu'on lui donne
+|    +-------------------------------------+  |
+|                     |                       |
+|                     v                       |
+|    +-------------------------------------+  |
+|    | 5.2. Appel a select                 |  |
+|    | select(max_fd + 1,                  |  | ~ epoll_wait(epfd, events, MAX_EVENTS, -1)
+|    |        &rfds, &wfds,                |  | max_fd + 1 = nombre de fd a verifier (0 a max_fd)
+|    |        NULL, NULL);                 |  | NULL : pas d'exceptions / pas de timeout (= le -1)
+|    +-------------------------------------+  | erreur -> "Fatal error\n"
+|                     |                       |
+|                     v                       |
+|    +-------------------------------------+  |
+|    | 5.3. BOUCLE DE TRAITEMENT           |  |
+|    | for (fd = 0; fd <= max_fd; fd++) {  |  | ~ for (i = 0; i < nfds; i++)
+|    |                                     |  |   mais on teste TOUS les fd, pas seulement les prets
+|    | +---------------------------------+ |  |
+|    | | 5.3.1. Quelque chose a lire ?   | |  |
+|    | | if (!FD_ISSET(fd, &rfds))       | |  | ~ !(events[i].events & EPOLLIN)
+|    | |     continue;                   | |  |
+|    | +---------------------------------+ |  |
+|    |                 |                   |  |
+|    |                 v                   |  |
+|    | +---------------------------------+ |  |
+|    | | 5.3.2. Nouvelle connexion ?     | |  |
+|    | | if (fd == sockfd) {             | |  | lisible sur le socket serveur = un client attend
+|    | |   client = accept(sockfd, ...); | |  |
+|    | |   register_client(client);      | |  | --> voir A
+|    | |   break;                        | |  | afds a change : retour a 5.1
+|    | | }                               | |  |
+|    | +---------------------------------+ |  |
+|    |                 |                   |  |
+|    |                 v                   |  |
+|    | +---------------------------------+ |  |
+|    | | 5.3.3. Client lisible           | |  |
+|    | | n = recv(fd, buf_read, ...);    | |  |
+|    | |                                 | |  |
+|    | | if (n <= 0) {                   | |  | 0 = client parti (~ EPOLLHUP), <0 = erreur
+|    | |   disconnect_client(fd);        | |  | --> voir B
+|    | |   break;                        | |  | afds a change : retour a 5.1
+|    | | }                               | |  |
+|    | | buf_read[n] = '\0';             | |  |
+|    | | msgs[fd] = str_join(...);       | |  | ajoute au tampon du client
+|    | | send_msg(fd);                   | |  | --> voir C
+|    | +---------------------------------+ |  |
+|    | }                                   |  |
+|    +-------------------------------------+  |
+| }                                           |
++---------------------------------------------+
+
+
+=====================================================================================
+ 2. LES FONCTIONS APPELEES DEPUIS LA BOUCLE
+=====================================================================================
+
++---------------------------------------------+
+| A. register_client(client)                  |
+|    max_fd = max(max_fd, client);            |
+|    ids[client] = count++;                   | ~ data.ptr : infos du client rangees par fd
+|    msgs[client] = NULL;                     |
+|    FD_SET(client, &afds);                   | ~ epoll_ctl(..., EPOLL_CTL_ADD, client, ...)
+|    notify(client, "server: client %d        |
+|                    just arrived\n");        | --> voir D
++---------------------------------------------+
+
++---------------------------------------------+
+| B. disconnect_client(client)                |
+|    notify(client, "server: client %d        | --> voir D
+|                    just left\n");           |
+|    free(msgs[client]);                      | pas de fuite memoire
+|    FD_CLR(client, &afds);                   | ~ epoll_ctl(..., EPOLL_CTL_DEL, client, ...)
+|    si client == max_fd :                    |
+|        chercher le nouveau max dans afds    | inutile avec epoll
+|    close(client);                           | pas de fuite de fd
++---------------------------------------------+
+
++---------------------------------------------+
+| C. send_msg(client)                         |
+|    while (extract_message(...)) {           | une ligne complete (jusqu'au \n) a la fois
+|        notify(client, "client %d: ");       | --> voir D
+|        notify(client, ligne);               |
+|        free(ligne);                         |
+|    }                                        | ce qui reste sans \n attend le prochain recv
++---------------------------------------------+
+
++---------------------------------------------+
+| D. notify(auteur, msg)                      |
+|    for (fd = 0; fd <= max_fd; fd++)         | (ta reference a "<" : bug, voir fichier commente)
+|        if (FD_ISSET(fd, &wfds)              | ~ events[i].events & EPOLLOUT
+|            && fd != auteur)                 | <- C'EST ICI QUE wfds SERT
+|            send(fd, msg, strlen(msg), 0);   | client "paresseux" pas dans wfds : saute, pas deconnecte
++---------------------------------------------+
+
+
+=====================================================================================
+ RESUME : QUI UTILISE QUEL fd_set ?
+=====================================================================================
+
+   afds : modifie par FD_SET (A, 3) et FD_CLR (B)  -> la liste de reference
+   rfds : lu dans la boucle 5.3                    -> "qui m'a envoye quelque chose ?"
+   wfds : lu dans notify (D)                       -> "a qui puis-je envoyer sans bloquer ?"

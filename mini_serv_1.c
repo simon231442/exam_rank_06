@@ -9,6 +9,27 @@ void	fatal_error(void)
 	exit(1);
 }
 
+char	*str_join(char *buf, char *add)
+{
+	char	*newbuf;
+	int		len;
+
+	if (!buf)
+		len = 0;
+	else
+		len = strlen(buf);
+	newbuf = malloc(sizeof(char)*(len + strlen(add)) + 1);
+	if (!newbuf)
+		return NULL;
+	newbuf* = 0;
+	if (buf)
+		strcat(newbuf, buf);
+	free(buf);
+	strcat(newbuf, add);
+	return newbuf;
+}
+
+
 void	register_client(int client)
 {
 	max_fd = client > max_fd ? client : max_fd;
