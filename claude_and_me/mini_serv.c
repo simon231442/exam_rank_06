@@ -63,6 +63,29 @@ void		fatal_error(void)
 	exit(1);
 }
 
+void		notify(int author, char *msg)
+{
+	for (int fd = 0; fd <= max_fd; fd++)
+	{
+		if (FD_ISSET(fd, &wfds) && fd != author)
+			send(fd, msg, strlen(msg), 0);
+	}
+}
+
+void		register_client(int client)
+{
+	if (client > max_fd)
+		max_fd = client;
+	ids[client] = count++;
+	msgs[client] = NULL;
+	FD_SET(client, &afds);
+	sprintf(buf_write, "server: client %d just arrived\n", ids[client]);
+	notify(client, buf_write);
+}
+
+
+
+
 int		create_socket(void)
 {
 	max_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -87,16 +110,35 @@ int		main(int ac, char *av[])
 	sockfd = create_socket();
 	bzero(&servaddr, sizeof(servaddr));
 	servaddr.sin_family = AF_INET;
-	servaddr.sin_addr.s_addr = htonl(0x7000001);
+	servaddr.sin_addr.s_addr = htonl(0x7F000001);
 	servaddr.sin_port = htons(atoi(av[1]));
 
-	if (bind(sockfd, (const struct sockaddr*)&servaddr, sizeof(serveaddr)))
-		fatal_error;
+	if (bind(sockfd, (const struct sockaddr*)&servaddr, sizeof(servaddr)))
+		fatal_error();
 	if (listen(sockfd, SOMAXCONN))
-		fatal_error;
+		fatal_error();
 
-	printf("sockfd=%d max_fd=%d bit3=%d bit4=%d\n", sockfd, max_fd,
-		FD_ISSET(3, &afds), FD_ISSET(4, &afds));
-	
+	while (1)
+	{
+		rfds = wfds = afds;
+
+		if (select(max_fd + 1, &rfds, &wfds, NULL, NULL) < 0)
+			fatal_error();
+		for (int fd = 0; fd <= max_fd; fd++)
+		{
+			if (!FD_ISSET(fd, &rfds))
+					continue ;
+			if (fd == sockfd)
+			{
+				int client = accept(sockfd, NULL, NULL);
+				if (client > 0)
+				{
+					register_client(client);
+					break;
+				}
+			}
+		}
+	}
+
 	return 0;
 }
