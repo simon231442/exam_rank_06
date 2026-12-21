@@ -72,6 +72,25 @@ void		notify(int author, char *msg)
 	}
 }
 
+void		disconnect_client(int client)
+{
+	sprintf(buf_write, "server: client %d just left\n", ids[client]);
+	notify(client, buf_write);
+	msgs[client] = NULL;
+	if (client == max_fd)
+	{
+		for (int fd = max_fd - 1; fd > 2; fd--)
+		{
+			if (FD_ISSET(fd, &afds))
+			{
+				max_fd = fd;
+				break;
+			}
+		}
+	}
+	close (client);
+}
+
 void		register_client(int client)
 {
 	if (client > max_fd)
@@ -136,6 +155,17 @@ int		main(int ac, char *av[])
 					register_client(client);
 					break;
 				}
+			}
+			else
+			{
+				int bytes = recv(fd, buf_read, 1001, 0);
+				if (bytes <= 0)
+				{
+					disconnect_client(fd);
+					break;
+				}
+				buf_read[bytes] = '\0';
+				printf("fd %d : %s", fd, buf_read);
 			}
 		}
 	}
