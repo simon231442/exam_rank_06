@@ -75,14 +75,17 @@ void		notify(int author, char *msg)
 void		send_msg(int client)
 {
 	char	*msg;
+	int		ret;	// MODIF : garde le retour d'extract_message pour tester -1
 
-	while (extract_message(&(msgs[client]), &msg))
+	while ((ret = extract_message(&(msgs[client]), &msg)) > 0)	// MODIF : "> 0", sinon -1 (vrai en C) entre dans la boucle avec msg à NULL
 	{
 		sprintf(buf_write, "client %d: ", ids[client]);
 		notify(client, buf_write);
 		notify(client, msg);
 		free(msg);
 	}
+	if (ret < 0)		// MODIF : échec du calloc dans extract_message
+		fatal_error();	// MODIF : le sujet exige "Fatal error" si une allocation échoue
 }
 
 void		disconnect_client(int client)
@@ -180,6 +183,8 @@ int		main(int ac, char *av[])
 				}
 				buf_read[bytes] = '\0';
 				msgs[fd] = str_join(msgs[fd], buf_read);
+				if (msgs[fd] == NULL)	// MODIF : str_join renvoie 0 si le malloc échoue
+					fatal_error();		// MODIF : le sujet exige "Fatal error" si une allocation échoue
 				send_msg(fd);
 			}
 		}
